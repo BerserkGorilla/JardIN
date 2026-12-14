@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JardIN steps viewer</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="jardin-data.js"></script>
+  <script src="jardin-views.js"></script>
+  <script src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-name">JardIN</span>
+      <span class="brand-sub">structure solution, step by step</span>
+    </div>
+    <div id="method" class="method" hidden></div>
+    <div class="actions">
+      <label class="button primary" title="Choose the <name>_steps folder written by main.py --educational">
+        Open steps folder
+        <input id="folder-input" type="file" webkitdirectory directory multiple hidden>
+      </label>
+      <label class="button" title="Choose steps.json and the .ccp4.gz maps (for browsers without folder picking)">
+        Open files
+        <input id="files-input" type="file" multiple accept=".json,.gz,.ccp4,.map" hidden>
+      </label>
+      <button id="theme" class="button" type="button">Dark theme</button>
+    </div>
+  </header>
+
+  <nav id="tabs" class="tabs" role="tablist" aria-label="Stages of the method"></nav>
+  <p id="status" class="status" role="status" hidden></p>
+
+  <main>
+    <section id="welcome" class="welcome">
+      <h1>See how a crystal structure is solved</h1>
+      <p class="lede">
+        This viewer replays an educational run of JardIN: every map the program
+        computes along the way, the peaks it finds and the decisions it takes,
+        grouped by the stages of the solution method.
+      </p>
+      <ol class="how">
+        <li>
+          Run JardIN with <code>--educational</code>, for example
+          <pre>python main.py mol.ins --method direct --educational</pre>
+          It writes a folder <code>mol_steps</code> next to the input, with
+          <code>steps.json</code> and one compressed map per step.
+        </li>
+        <li>Click <b>Open steps folder</b> and choose that folder, or drop the folder on this page.</li>
+        <li>
+          The tabs follow the method that produced the run (direct methods,
+          intrinsic phasing, charge flipping, Patterson method). Use the
+          arrow keys or the step bar at the bottom to go through the steps in order.
+        </li>
+      </ol>
+      <p class="muted small">
+        Everything stays on this computer: the files are read by the browser and
+        nothing is uploaded. Served over HTTP, a folder can also be opened with
+        <code>index.html?steps=&lt;url of the steps folder&gt;</code>.
+      </p>
+    </section>
+
+    <section id="workspace" class="workspace" hidden>
+      <aside id="steplist" class="steplist" hidden></aside>
+      <div id="content" class="content"></div>
+    </section>
+  </main>
+
+  <footer id="timeline" class="timeline" hidden>
+    <button id="prev" class="button" type="button" title="Previous step (left arrow)">&larr; Previous</button>
+    <span id="position" class="position"></span>
+    <div id="chips" class="chips" aria-label="All steps"></div>
+    <button id="next" class="button" type="button" title="Next step (right arrow)">Next &rarr;</button>
+  </footer>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div class="drop-overlay" aria-hidden="true"><span>Drop the steps folder</span></div>
+</body>
+</html>

@@ -1,0 +1,18 @@
+{
+  "total_work_time": 60.834837436676025,
+  "total_idle_time": 773.3424773216248,
+  "total_refine_time": 0.0,
+  "total_run_time": 834.1680495738983,
+  "filepath": "C:\\Users\\LocalAdmin\\Documents\\PhD\\Crystallographic_Things\\Structure_solution\\JardIN\\direct3_test_solved.res",
+  "sNum": "direct3_test_solved",
+  "base_sNum": "direct3_test_solved",
+  "user": {
+    "id": null,
+    "displayname": null,
+    "email": null,
+    "affiliationid": null
+  },
+  "uuid": "060e1c7a-19cf-4633-9b32-8f821daa1d62",
+  "last_updated": "2026-11-26 20:11:40",
+  "sNumPath": "C:\\Users\\LocalAdmin\\Documents\\PhD\\Crystallographic_Things\\Structure_solution\\JardIN"
+}

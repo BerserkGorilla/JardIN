@@ -1,0 +1,446 @@
+THE FREE LUNCH IN JARDIN
+========================
+
+How resolution extension works during intrinsic phasing (on by default), and
+before the density modification of direct methods (optional), and how it is
+implemented.
+
+Contents
+  1. The idea
+  2. Where it sits in intrinsic phasing
+  3. The algorithm, step by step
+  4. Implementation (files and functions)
+  5. Options and defaults
+  6. What it reports
+  7. How the defaults were chosen
+  8. Limitations and differences from other programs
+  9. The free lunch in direct methods
+
+
+1. THE IDEA
+-----------
+
+A density map computed from data that stop at d_min is blurred by series
+termination. Atoms look broader than they are, and ripples surround heavy
+atoms. The "free lunch" (Caliandro et al., Acta Cryst. D61 (2005) 556-565)
+reduces this by computing reflections the experiment never measured. Their
+values come from a model density that already has atomic character.
+
+Take the current density, which has been sharpened by the peak mask. Fourier
+transform it to get amplitudes and phases for reflections beyond the data
+limit. Then add those reflections back into the next synthesis. The map
+becomes sharper and closer to atomic, the peak mask finds better maxima, and
+the measured reflections are phased better as a result.
+
+The extended reflections help only to build better maps. They are never
+treated as observations.
+
+
+2. WHERE IT SITS IN INTRINSIC PHASING
+--------------------------------------
+
+Intrinsic phasing (--method intrinsic-phasing) phases the strong reflections
+in P1 by dual-space recycling. Each trial starts from a starting set, either
+from a Patterson superposition or random. One cycle is:
+
+  1. Gc and phi_c: the Fourier transform of the current density.
+  2. New coefficients m G0 - (m-1) Gc, with phases phi_c.
+  3. A new density from those coefficients.
+  4. The peak mask: unit-volume Gaussians on the highest maxima, with
+     peaks closer than 1.1 A to a higher peak skipped. Every 3rd cycle,
+     10 % of the peaks are randomly left out. The density is multiplied
+     by the mask.
+
+Here G0 = E^q |F|^(1-q) are the observed amplitudes of the strong reflections
+(|E| > e_min, one per Friedel pair; by default q = 0.5).
+
+The free lunch adds one thing to step 2: the extended reflections get
+coefficients of their own. They are then included in the synthesis of step 3.
+Nothing else in the cycle changes.
+
+
+3. THE ALGORITHM, STEP BY STEP
+------------------------------
+
+3.1 Extension limit (once per trial)
+
+  s_max is the largest s = 1/d among the observed strong reflections, so
+  d_min(strong) = 1/s_max. The extension limit is
+
+      d_ext = free_lunch_d               when given (--free-lunch-resolution)
+      d_ext = 1 / (1.25 * s_max)         otherwise, i.e. d_min(strong) / 1.25
+
+  Example (mol8): d_min(strong) = 0.85 A, so d_ext = 0.68 A.
+
+3.2 Extended reflection list (once per trial)
+
+  All reflections with s_max^2 < s^2 <= 1/d_ext^2 are listed. Only one
+  reflection of each Friedel pair is kept, using the half-space h > 0, or
+  h = 0 and k > 0, or h = k = 0 and l > 0.
+
+  s^2 = h^T G* h is computed with the reciprocal metric tensor G*. The index
+  search box is |h| <= ceil(a / d_ext), and likewise for k (with b) and l
+  (with c). This bound is safe because |h| = |s . a| <= |s| |a|.
+
+  Because these reflections all lie outside the sphere of the observed ones,
+  the two lists never overlap. Example (mol8): 3,603 extended reflections.
+
+3.3 Grid (once per trial)
+
+  The map grid must hold the extended reflections. On each axis it becomes
+
+      max( given grid,  next_fft_size( max(2 |h|max + 1,  ceil(L / (d_ext/3))) ) )
+
+  Here L is the cell edge, and next_fft_size rounds up to a number with
+  factors 2, 3 and 5 only. The grid therefore samples the extended
+  resolution at d_ext/3, as the normal grid samples the data at d_min/3.
+
+  The grid is capped at 512 points per axis. If the extended reflections
+  need more than that (2|h|max + 1 > 512), the free lunch is switched off
+  for the trial and the original grid is used.
+
+3.4 Reference amplitude level (once per trial)
+
+  The outer shell of the data is the observed reflections with
+  s >= 0.85 s_max (that is, s^2 >= 0.7225 s_max^2). Their rms amplitude is
+
+      rms_outer = sqrt( mean over the outer shell of G0^2 )
+
+  It sets the size of the extended amplitudes (3.6).
+
+3.5 Start of the trial
+
+  The starting density uses only the observed reflections with starting
+  phases. The extended reflections start with amplitude 0 and join from
+  cycle 1 on.
+
+3.6 Each cycle
+
+  a) Gc and phi_c are taken from the Fourier transform of the current
+     density, for the observed AND the extended reflections.
+
+  b) One least-squares scale k = sum(G0 Gc) / sum(Gc^2) is fitted over the
+     observed reflections only, and applied to all Gc.
+
+  c) The CC between G0 and Gc is computed over the observed reflections
+     only. It is the trial's figure of merit and drives the early stop at
+     cycle 5. Extended reflections never enter it.
+
+  d) Observed coefficients: m G0 - (m-1) Gc with phase phi_c. A reflection
+     whose Gc is ~0 (below 1e-9 of the largest observed Gc) has no
+     meaningful phase and is left out.
+
+  e) Extended coefficients (the free lunch):
+
+         rms_ext = sqrt( mean over the extended set of Gc^2 )
+         factor  = W * rms_outer / rms_ext
+         amplitude(h) = factor * Gc(h),   phase(h) = phi_c(h)
+
+     W is the free-lunch weight (default 0.5). Each extended reflection keeps
+     its relative strength from the model, but the whole extended set is
+     rescaled so its rms is W times the rms of the outer data shell.
+
+     The rescaling is needed because the model density is smooth, so its Gc
+     fall off with resolution. Without rescaling, the extended reflections
+     would become weaker every cycle and contribute almost nothing. G0
+     (normalised, q = 0.5) has little fall-off, so the outer data shell is
+     the natural level to continue from. W < 1 accounts for the extended
+     values being estimates rather than measurements (see section 7).
+
+  f) A new density is synthesised from observed + extended coefficients.
+     Both are added Hermitian-symmetrically: F(-h) = conj F(h).
+
+  g) The peak mask is applied as usual. Its peaks now come from the
+     sharper, extended map.
+
+3.7 End of the trial
+
+  A final Gc and phi_c are computed from the last density. Only the phases
+  of the observed reflections are returned. The extended reflections are
+  discarded, so the steps that follow (symmetry recovery, density
+  modification, atom assignment) work with measured data only.
+
+There is no randomness in the free lunch, so results remain identical for
+any number of threads (--threads).
+
+
+4. IMPLEMENTATION (FILES AND FUNCTIONS)
+---------------------------------------
+
+intrinsic_phasing.c
+  dual_space_options_init()
+      Defaults: free_lunch = 1, free_lunch_d = 0 (automatic),
+      free_lunch_factor = 1.25, free_lunch_weight = 0.5.
+  ds_free_lunch_list()
+      Lists the extended reflections (3.2) and returns the largest
+      |h|, |k|, |l|.
+  dual_space_recycle()
+      Setup: works out d_ext, the list, the enlarged grid and rms_outer
+      (3.1-3.4). The observed and extended reflections share one internal
+      array: indices 0..count-1 are observed, count..count+n_ext-1 are
+      extended.
+      Loop: computes the extended coefficients (3.6 e) after the observed
+      ones.
+      Fills DualSpaceOutcome.free_lunch_count and .free_lunch_d.
+  ds_structure_factors(w, g0, count, total)
+      Computes Gc and phi_c for all `total` reflections. The scale and CC
+      use only the first `count` (observed) ones.
+  ds_synthesis(w, total)
+      Fourier synthesis over observed + extended coefficients
+      (fft_3d_c2r, fft.c).
+
+jardin.h
+  DualSpaceOptions: free_lunch, free_lunch_d, free_lunch_factor,
+                    free_lunch_weight
+  DualSpaceOutcome: free_lunch_count, free_lunch_d
+
+direct_methods.c
+  dm_compute_trial() / dm_record_result()
+      Carry the free-lunch count and limit from each trial to its approach
+      (DirectMethodsApproach.free_lunch_count / free_lunch_d).
+  dm_print_summary()
+      Prints the "Free lunch" line.
+  crystal_data_intrinsic_phasing()
+      The ctypes entry point. Its arguments free_lunch (int), free_lunch_d
+      (double, <= 0: automatic) and free_lunch_weight (double, <= 0: 0.5)
+      follow stop_ratio.
+  The strong_reflections step of the educational record lists the settings.
+
+main.py
+  DualSpaceSettings: free_lunch, free_lunch_resolution, free_lunch_weight
+  Command-line options (section 5), validation, and the ctypes argument
+  types.
+
+gui/app.js
+  Shows the free-lunch settings in the data panel of an educational run.
+
+
+5. OPTIONS AND DEFAULTS
+-----------------------
+
+  --free-lunch / --no-free-lunch
+        On by default with --method intrinsic-phasing.
+        Off by default with --method direct; --free-lunch turns on the stage
+        described in section 9.
+
+  --free-lunch-cycles N
+        Direct methods only: cycles of that stage. Default: 10.
+
+  --free-lunch-resolution D
+        Extend to D Angstrom. Default: d_min of the strong reflections / 1.25.
+
+  --free-lunch-weight W
+        The extended amplitudes have an rms of W x the rms G0 of the outer
+        data shell. Default: 0.5.
+
+The factor 1.25 used for the automatic limit is not a command-line option.
+It can be changed through DualSpaceOptions.free_lunch_factor in C.
+
+
+6. WHAT IT REPORTS
+------------------
+
+Run summary, for example:
+
+  Free lunch            : 3603 reflections beyond the data, out to 0.680 A,
+                          phased from the model
+
+Educational records (steps.json):
+
+  strong_reflections        "free_lunch", "free_lunch_d" (0 = automatic),
+                            "free_lunch_factor", "free_lunch_weight"
+  dual_space_<key>_start    "free_lunch" (number of extended reflections),
+                            "free_lunch_d" (the limit actually used, A),
+                            "free_lunch_weight"
+
+  In the last cycle of the replayed best trial (ds_record_free_lunch in
+  intrinsic_phasing.c), four more steps are recorded. They are shown in the
+  viewer's "Free lunch" tab, for both methods:
+
+  free_lunch_extension       Mean amplitude per resolution shell: measured
+                             G0 up to the data limit, extended amplitudes
+                             beyond it. Also the model's own
+                             high-resolution content per cycle before
+                             rescaling: rms Gc(extension) / rms_outer.
+                             This is 0 in cycle 1 and appears once the mask
+                             has acted.
+  free_lunch_data_only       The last-cycle density from the measured
+                             reflections only.
+  free_lunch_extension_only  The same density from the extended
+                             reflections only.
+  free_lunch_with_extension  Both together: the density the last mask
+                             works on.
+
+  Recording these steps does not change the phases. The extra syntheses are
+  made only in the educational replay, and the coefficients are restored
+  afterwards.
+
+The dual-space maps shown in the viewer include the extended reflections.
+
+Note on CC: with the free lunch the CCs are clearly higher (on the test sets
+about 0.83-0.89, against 0.54-0.70 without it), because the sharper model
+fits G0 better. CCs from runs with and without the free lunch are therefore
+not comparable. The early-stop ratio is relative to the run's own warm-up
+trials, so it is not affected.
+
+
+7. HOW THE DEFAULTS WERE CHOSEN
+-------------------------------
+
+Eight synthetic test sets were solved with q = 0.5, m = 3, early stop at
+cycle 5 and 4 threads. The result is counted as atoms on true positions /
+atoms with the right element.
+
+  Set            Off     W=0.3   W=0.5   W=0.7   W=1.0
+  mol8           10/10   10/3    10/10   10/10   10/2
+  audit_3_0.05   10/10   10/10   10/10   10/2    10/10
+  audit_5_0.1    10/9    10/9    10/10   10/10   10/10
+  ff_3_0.05_Br   8/5     7/6     8/6     7/2     7/1
+  ff_8_0.05_I    6/2     6/2     6/2     5/1     7/1
+  moco6_1_0      7/4     7/6     7/7     7/7     7/7
+  moco6_2_0      6/3     5/4     7/5     6/4     6/4
+  moco6_3_0.05   4/3     6/4     6/5     6/3     5/4
+
+W = 0.5 is the only weight tested that is never worse than no free lunch on
+these sets. Atom positions hardly depend on W, but the element counts swing
+between neighbouring weights. The weight changes which trial wins, and the
+element assignment is sensitive to that. With 8 sets the choice is
+reasonable but not precise.
+
+The extension factor 1.25 was not scanned. Going further multiplies the
+number of extended reflections (by about the cube of the factor) and the
+grid size. The free lunch costs about 1.3-2x the run time, mostly from the
+larger grid.
+
+
+8. LIMITATIONS AND DIFFERENCES FROM OTHER PROGRAMS
+--------------------------------------------------
+
+- Only reflections BEYOND the strong-reflection limit are added.
+  - Measured weak reflections inside the data sphere are not filled in
+    with model values: they are measured.
+  - Unmeasured reflections inside the sphere (gaps in completeness) are
+    not filled in either. Some implementations of the free lunch also
+    fill those.
+- The limit is relative to the strong reflections (|E| > e_min). Their d_min
+  can be slightly larger than that of the full data.
+- One overall scale is used for the extended set, not one per resolution
+  shell. The model's own fall-off is kept within the extended shell.
+- The extended reflections exist only inside dual-space recycling (and the
+  direct-methods stage of section 9, which uses the same routine).
+  Symmetry recovery, density modification and atom assignment use measured
+  data only.
+- The tangent formula itself never sees extended reflections. In direct
+  methods the free lunch is a separate stage after it (section 9).
+
+
+9. THE FREE LUNCH IN DIRECT METHODS
+-----------------------------------
+
+The tangent formula works on reflections only, with no density, so it has
+no density for the free lunch to extend. With --method direct --free-lunch
+the free lunch is therefore a separate stage. It runs on the best
+tangent-formula solution, just before symmetry recovery and its density
+modification.
+
+The pipeline becomes:
+
+  tangent formula (all trials) -> best solution (lowest R_alpha)
+    -> FREE LUNCH (this stage)
+    -> symmetry recovery: origin and hand, then density modification
+    -> peaks -> atom assignment
+
+9.1 What the stage does
+
+  It calls the same routine as intrinsic phasing, dual_space_recycle(),
+  so the rules of sections 3.1-3.7 apply unchanged:
+    - the same extension limit (d_min(strong) / 1.25, or
+      --free-lunch-resolution);
+    - the same reflection list, grid enlargement and rms_outer;
+    - the same per-cycle rescaling with weight W (default 0.5);
+    - the same peak mask: unit-volume Gaussians, sigma 0.5 A, peaks taken by
+      height and skipped within 1.1 A of a higher one;
+    - extended reflections kept out of the CC and dropped at the end.
+
+  The settings that make it a refinement of an existing solution, not a
+  new search, are:
+    - m = 1. The measured reflections take their observed amplitudes G0
+      with the model phases (G0 exp(i phi_c)), instead of m G0 - (m-1) Gc.
+    - The mask is applied every cycle, and no peaks are randomly deleted.
+    - No early stop.
+    - 10 cycles by default (--free-lunch-cycles).
+  It starts from the phases of the best solution on the independent strong
+  reflections (one per Friedel pair), not from a starting set.
+
+  G0 here is the tangent-formula amplitude: E^q |F|^(1-q) with
+  q = --q-solving, which is 1 (pure E) by default for direct methods.
+
+9.2 What is passed on
+
+  The improved phases of the strong reflections, expanded to both Friedel
+  mates, replace the tangent-formula phases as input to symmetry_recover().
+  Everything after that is unchanged. The density modification still
+  phases the weak reflections, and it never sees the extended reflections.
+
+  The E-map .res files of the three approaches are still written from the
+  tangent-formula phases, before this stage.
+
+9.3 Implementation
+
+  direct_methods.c
+    DirectMethodsOptions: direct_free_lunch (0 by default),
+                          free_lunch_cycles (10). The extension settings
+                          are those of options->dual_space (free_lunch_d,
+                          free_lunch_factor, free_lunch_weight).
+    The reflection set of the recycling (w.ind_hkl, w.ind_g0) and its grid
+    are now built for direct methods too when the free lunch is on.
+    dm_direct_free_lunch()
+        Sets up the DualSpaceOptions above, runs dual_space_recycle(),
+        computes the mean phase change of the strong reflections (weighted
+        by G0) and expands the new phases to all strong reflections. If the
+        recycling fails, the tangent-formula phases are kept.
+    DirectMethodsResult: free_lunch_applied, free_lunch_count,
+        free_lunch_d, free_lunch_cc, free_lunch_change.
+    crystal_data_direct_methods(): new arguments free_lunch (int),
+        free_lunch_cycles, free_lunch_d, free_lunch_weight, before threads.
+  main.py
+    DirectFreeLunchSettings(cycles, resolution, weight), passed as
+    solve_direct_methods(free_lunch=...).
+  gui
+    A "Free lunch" tab for direct methods, holding the steps
+    dual_space_free_lunch_start and dual_space_free_lunch_cycle_N. The
+    data panel shows the settings. These steps do not make a run look like
+    intrinsic phasing when its method is guessed from step names.
+
+9.4 Output
+
+  Run summary, for example:
+    Free lunch            : 10 cycles on the best solution with 3586
+                            reflections beyond the data, out to 0.681 A;
+                            CC 0.7270, mean phase change 17.2 deg
+  The strong_reflections step record holds free_lunch, free_lunch_cycles,
+  free_lunch_d, free_lunch_factor and free_lunch_weight.
+
+9.5 Results and why it is off by default
+
+  The same 8 sets, direct methods, atoms on true positions / right element:
+
+  Set            No FL   FL 10 cycles   FL 30 cycles
+  mol8           10/10   10/10          10/10
+  audit_3_0.05   10/3    10/10          10/10
+  audit_5_0.1    10/9    10/9           10/10
+  ff_3_0.05_Br   8/6     8/6            8/6
+  ff_8_0.05_I    6/2     6/2            6/1
+  moco6_1_0      7/7     7/6            7/7
+  moco6_2_0      7/7     6/3            6/4
+  moco6_3_0.05   6/5     6/3            5/2
+
+  - It helps the light-atom sets: audit_3 goes from 3 to 10 right
+    elements, and audit_5 reaches 10/10 with 30 cycles.
+  - It costs 0.1-0.3 s.
+  - It hurts the Mo(CO)6 sets. There the CC of the stage is low (0.41-0.58
+    against about 0.73 for the organic sets). With pure E amplitudes
+    (q = 1) the heavy Mo is under-weighted, and the peak mask then pulls
+    the phases away from a solution that density modification alone
+    already handles well.
+  Because the result depends on the structure, the stage is optional.

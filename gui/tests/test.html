@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>JardIN viewer tests</title>
+<script src="../jardin-data.js"></script>
+<script src="../jardin-views.js"></script>
+</head>
+<body>
+<!--
+  Tests of the viewer's data layer.  Open in a browser, or headless:
+    msedge --headless --allow-file-access-from-files --virtual-time-budget=20000
+           --dump-dom "file:///.../gui/tests/test.html?steps=file:///.../mol_steps/"
+  With ?steps=<folder url> every map of that run is also read and checked
+  against steps.json.  The result is the text of <pre id="results">.
+-->
+<pre id="results">running</pre>
+<script>
+(async function () {
+  'use strict';
+  const J = window.JardIN;
+  const lines = [];
+  let failures = 0;
+  function check(name, ok, detail) {
+    if (!ok) failures += 1;
+    lines.push(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail !== undefined ? ' : ' + detail : ''}`);
+  }
+  const close = (a, b, tol) => Math.abs(a - b) <= (tol || 1e-6) * Math.max(1, Math.abs(a), Math.abs(b));
+
+  try {
+    // ---- symmetry operations
+    let op = J.parseSymop('-x, y+1/2, -z+1/2');
+    check('symop rotation', JSON.stringify(op.R) === JSON.stringify([[-1, 0, 0], [0, 1, 0], [0, 0, -1]]));
+    check('symop translation', JSON.stringify(op.t) === JSON.stringify([0, 0.5, 0.5]));
+    op = J.parseSymop('1/2+X,-Y+1/2,z');
+    check('symop translation first, upper case', op.R[0][0] === 1 && op.t[0] === 0.5 && op.R[1][1] === -1 && op.t[1] === 0.5);
+    op = J.parseSymop('x-y,x,z+1/3');
+    check('symop hexagonal', op.R[0][0] === 1 && op.R[0][1] === -1 && op.R[1][0] === 1 && close(op.t[2], 1 / 3));
+    let threw = false;
+    try { J.parseSymop('x,y'); } catch (e) { threw = true; }
+    check('symop with two parts rejected', threw);
+    threw = false;
+    try { J.parseSymop('x,y,q'); } catch (e) { threw = true; }
+    check('symop with unknown symbol rejected', threw);
+    const applied = J.applySymop(J.parseSymop('-x,y+1/2,-z+1/2'), [0.1, 0.2, 0.3]);
+    check('symop applied', close(applied[0], -0.1) && close(applied[1], 0.7) && close(applied[2], 0.2));
+
+    // ---- method detection
+    const names = (list) => list.map((name, i) => ({ step: i + 1, name, title: name, frame: '', map: null, extra: {} }));
+    const directSteps = names(['strong_reflections', 'patterson', 'superposition_1', 'single_image_1',
+      'emap_patterson', 'emap_random', 'symmetry', 'density_cycle_0', 'density_cycle_1',
+      'asu_peaks', 'atoms', 'refinement', 'structure']);
+    let m = J.detectMethod({ method: 'direct', steps: directSteps });
+    check('method from manifest', m.key === 'direct' && m.source === 'manifest');
+    m = J.detectMethod({ method: 'Intrinsic Phasing', steps: [] });
+    check('method alias with spaces and case', m.key === 'intrinsic_phasing');
+    m = J.detectMethod({ method: 'charge-flipping', steps: [] });
+    check('method alias with hyphen', m.key === 'charge_flipping');
+    m = J.detectMethod({ method: 'SHELXT', steps: [] });
+    check('method alias shelxt', m.key === 'intrinsic_phasing');
+    m = J.detectMethod({ method: 'maximum entropy', steps: [] });
+    check('unknown method kept as generic', m.key === 'generic' && m.source === 'manifest');
+    m = J.detectMethod({ steps: directSteps });
+    check('direct inferred from emap steps', m.key === 'direct' && m.source === 'steps');
+    m = J.detectMethod({ steps: names(['strong_reflections', 'charge_flip_1', 'charge_flip_2']) });
+    check('charge flipping inferred', m.key === 'charge_flipping');
+    m = J.detectMethod({ steps: names(['patterson', 'dual_space_1']) });
+    check('intrinsic phasing inferred', m.key === 'intrinsic_phasing');
+    m = J.detectMethod({ steps: names(['patterson', 'superposition_1', 'dual_space_random_start',
+      'dual_space_random_cycle_3', 'emap_random', 'symmetry']) });
+    check('intrinsic phasing inferred although it has E-maps', m.key === 'intrinsic_phasing');
+    const ipTabs = J.groupSteps('intrinsic_phasing', names(['strong_reflections', 'patterson', 'superposition_1',
+      'single_image_1', 'dual_space_random_start', 'dual_space_random_cycle_3', 'emap_random', 'symmetry',
+      'density_cycle_0', 'asu_peaks', 'atoms', 'refinement', 'structure']));
+    check('intrinsic phasing run has no unmatched steps', !ipTabs.some((t) => t.id === 'other'),
+      ipTabs.map((t) => `${t.id}:${t.steps.length}`).join(' '));
+    check('dual-space tab holds start, cycles and E-maps', ipTabs.find((t) => t.id === 'dualspace').steps.length === 3);
+    {
+      const fl = J.groupSteps('intrinsic_phasing', names(['dual_space_random_start', 'dual_space_random_cycle_30',
+        'free_lunch_extension', 'free_lunch_data_only', 'free_lunch_extension_only', 'free_lunch_with_extension', 'emap_random']));
+      check('intrinsic phasing: free-lunch tab after the recycling',
+        fl.map((t) => t.id).join(',').includes('dualspace,freelunch') && fl.find((t) => t.id === 'freelunch').steps.length === 4,
+        fl.map((t) => `${t.id}:${t.steps.length}`).join(' '));
+    }
+    m = J.detectMethod({ steps: names(['patterson', 'heavy_atoms', 'fourier_1']) });
+    check('Patterson method inferred', m.key === 'patterson');
+    m = J.detectMethod({ steps: names(['patterson', 'mystery']) });
+    check('nothing recognised', m.key === 'generic' && m.source === 'none');
+
+    // ---- tabs
+    let tabs = J.groupSteps('direct', directSteps.concat(names(['mystery_step'])));
+    const ids = tabs.map((t) => t.id).join(',');
+    check('direct tabs in order', ids === 'overview,data,patterson,superposition,phasing,freelunch,symmetry,density,atoms,refinement,structure,other', ids);
+    {
+      // the free lunch of direct methods has its own tab and does not make
+      // the run look like intrinsic phasing
+      const lunch = names(['emap_random', 'dual_space_free_lunch_start', 'dual_space_free_lunch_cycle_1']);
+      check('direct with free lunch inferred', J.detectMethod({ steps: lunch }).key === 'direct');
+      const t = J.groupSteps('direct', lunch);
+      check('free-lunch tab holds its steps', t.find((x) => x.id === 'freelunch').steps.length === 2);
+    }
+    const count = (id) => tabs.find((t) => t.id === id).steps.length;
+    check('superposition tab holds images', count('superposition') === 2);
+    check('tangent tab holds E-maps', count('phasing') === 2);
+    check('density tab', count('density') === 2);
+    check('atoms tab', count('atoms') === 2);
+    check('refinement tab after the atoms', count('refinement') === 1 &&
+      ids.includes('atoms,refinement,structure'));
+    check('intrinsic phasing has the refinement tab',
+      ipTabs.map((t) => t.id).join(',').includes('atoms,refinement,structure') &&
+      ipTabs.find((t) => t.id === 'refinement').steps.length === 1);
+    check('unmatched step in other tab', count('other') === 1);
+    check('every step in one tab', tabs.reduce((s, t) => s + t.steps.length, 0) === directSteps.length + 1);
+    tabs = J.groupSteps('charge_flipping', names(['strong_reflections', 'charge_flip_1', 'symmetry', 'atoms']));
+    check('charge flipping tabs', tabs.map((t) => t.id).join(',') === 'overview,data,flipping,symmetry,density,atoms,structure');
+    check('expected tab without steps kept', tabs.find((t) => t.id === 'density').steps.length === 0);
+    tabs = J.groupSteps('intrinsic_phasing', names(['patterson', 'dual_space_1', 'dual_space_2', 'symmetry']));
+    check('intrinsic phasing tabs', tabs.find((t) => t.id === 'dualspace').steps.length === 2);
+    tabs = J.groupSteps('generic', names(['patterson', 'charge_flip_1', 'weird']));
+    check('generic keeps only tabs with steps', tabs.map((t) => t.id).join(',') === 'overview,patterson,flipping,other', tabs.map((t) => t.id).join(','));
+
+    // ---- CCP4: a synthetic map with permuted axes, big-endian, int16
+    function makeMap(size, axes, little, mode, value) {
+      const n = axes.map((a) => size[a - 1]); // NC NR NS
+      const width = { 1: 2, 2: 4 }[mode];
+      const nsym = 80;
+      const buf = new ArrayBuffer(1024 + nsym + n[0] * n[1] * n[2] * width);
+      const dv = new DataView(buf);
+      const wi = (w, v) => dv.setInt32(4 * (w - 1), v, little);
+      const wf = (w, v) => dv.setFloat32(4 * (w - 1), v, little);
+      [0, 1, 2].forEach((k) => { wi(1 + k, n[k]); wi(8 + k, size[k]); wi(17 + k, axes[k]); });
+      wi(4, mode);
+      [10, 11, 12, 90, 100, 90].forEach((v, k) => wf(11 + k, v));
+      wi(24, nsym);
+      dv.setUint8(212, little ? 0x44 : 0x11);
+      let k = 0;
+      const pos = [0, 0, 0];
+      for (let s = 0; s < n[2]; ++s) for (let r = 0; r < n[1]; ++r) for (let c = 0; c < n[0]; ++c, ++k) {
+        pos[axes[0] - 1] = c; pos[axes[1] - 1] = r; pos[axes[2] - 1] = s;
+        const v = value(pos[0], pos[1], pos[2]);
+        if (mode === 2) dv.setFloat32(1024 + nsym + 4 * k, v, little);
+        else dv.setInt16(1024 + nsym + 2 * k, v, little);
+      }
+      return new Uint8Array(buf);
+    }
+    const f = (x, y, z) => x + 10 * y + 100 * z;
+    for (const [axes, little, mode] of [[[1, 2, 3], true, 2], [[3, 1, 2], false, 2], [[2, 3, 1], true, 1]]) {
+      const map = J.parseCcp4(makeMap([4, 5, 6], axes, little, mode, f));
+      let ok = map.size.join() === '4,5,6' && close(map.cell[4], 100);
+      for (let z = 0; z < 6 && ok; ++z) for (let y = 0; y < 5 && ok; ++y) for (let x = 0; x < 4 && ok; ++x) {
+        ok = map.data[x + 4 * (y + 5 * z)] === f(x, y, z);
+      }
+      check(`CCP4 axes ${axes.join('')} ${little ? 'LE' : 'BE'} mode ${mode}`, ok);
+    }
+    const plain = J.parseCcp4(makeMap([4, 5, 6], [1, 2, 3], true, 2, f));
+    check('CCP4 statistics', plain.min === 0 && plain.max === 3 + 40 + 500);
+    check('trilinear sample at a grid point', close(J.mapSample(plain, 2 / 4, 3 / 5, 1 / 6), f(2, 3, 1)));
+    check('trilinear sample between points', close(J.mapSample(plain, 2.5 / 4, 3 / 5, 1 / 6), f(2, 3, 1) + 0.5, 1e-5));
+    check('periodic sample', close(J.mapSample(plain, 1 + 2 / 4, -2 / 5, 1 / 6), f(2, 3, 1)));
+    threw = false;
+    try { J.parseCcp4(new Uint8Array(100)); } catch (e) { threw = true; }
+    check('short file rejected', threw);
+
+    // ---- gzip round trip
+    if (typeof CompressionStream !== 'undefined') {
+      const raw = makeMap([4, 5, 6], [1, 2, 3], true, 2, f);
+      const packed = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+      const back = await J.gunzip(packed);
+      check('gzip round trip', back.length === raw.length && back.every((b, i) => b === raw[i]));
+      check('gunzip leaves plain data', (await J.gunzip(raw)) === raw);
+    } else {
+      check('CompressionStream available', false);
+    }
+
+    // ---- frame transform: x_sg = s x + t on grid-aligned values
+    const shift = [1 / 4, 2 / 5, 3 / 6];
+    const moved = J.transformMap(plain, -1, shift);
+    let ok = true;
+    for (let z = 0; z < 6 && ok; ++z) for (let y = 0; y < 5 && ok; ++y) for (let x = 0; x < 4 && ok; ++x) {
+      // value at x_sg is the old value at s (x_sg - t)
+      const ox = ((-(x - 1)) % 4 + 4) % 4, oy = ((-(y - 2)) % 5 + 5) % 5, oz = ((-(z - 3)) % 6 + 6) % 6;
+      ok = close(moved.data[x + 4 * (y + 5 * z)], f(ox, oy, oz), 1e-5);
+    }
+    check('map moved into the space-group frame', ok);
+    const steps = [
+      { step: 1, name: 'emap_x', frame: 'P1 solution', map: 'a', peaks: [] },
+      { step: 2, name: 'symmetry', frame: '', map: null, extra: { origin_shift: [0.1, 0.2, 0.3], inverted: true } },
+      { step: 3, name: 'density_cycle_0', frame: 'P1 solution', map: 'b' },
+      { step: 4, name: 'atoms', frame: 'space group', map: null, peaks: [{}] },
+      { step: 5, name: 'single', frame: 'P1 image (origin at an atom)', map: null, peaks: [{}] },
+    ];
+    const t = J.frameTransform(steps);
+    check('frame transform from the symmetry step', t && t.sign === -1 && t.shift[2] === 0.3 && t.step === 2);
+    let bg = J.backgroundMap(steps, 3, t);
+    check('space-group step drawn on the moved P1 map', bg && bg.step.step === 3 && bg.transform === t);
+    check('step with its own map', J.backgroundMap(steps, 0, t).step.step === 1);
+    check('no background without a map in a compatible frame', J.backgroundMap(steps, 4, t) === null);
+    check('no background without a transform', J.backgroundMap(steps, 3, null) === null);
+    {
+      // standard origin: the P1 map moved to the space group, then by the
+      // change of origin (x'' = s2 (s1 x + t1) + t2)
+      const std = steps.concat([{ step: 6, name: 'structure', frame: 'space group (standard origin)', map: null,
+        peaks: [{}], extra: { origin_change: { sign: 1, shift: [0.5, 0, 0.25] } } }]);
+      bg = J.backgroundMap(std, 5, t);
+      check('standard origin drawn on the P1 map moved twice', bg && bg.step.step === 3 &&
+        bg.transform.sign === -1 && close(bg.transform.shift[0], 0.6) && close(bg.transform.shift[2], 0.55),
+        bg && JSON.stringify(bg.transform));
+      const sgMap = [{ step: 1, name: 'm', frame: 'space group', map: 'a' }, std[5]];
+      bg = J.backgroundMap(sgMap, 1, t);
+      check('standard origin drawn on a space-group map moved by the shift', bg && bg.step.step === 1 &&
+        bg.transform.sign === 1 && close(bg.transform.shift[0], 0.5));
+      check('standard origin counts as a space-group frame', J.isSpaceGroupFrame('space group (standard origin)') &&
+        J.isSpaceGroupFrame('space group') && !J.isSpaceGroupFrame('P1 solution'));
+    }
+
+    // ---- contours: a single bump gives a closed ring
+    const n = 9;
+    const bump = new Float32Array(n * n);
+    for (let j = 0; j < n; ++j) for (let i = 0; i < n; ++i) bump[i + n * j] = Math.exp(-((i - 4) ** 2 + (j - 4) ** 2) / 4);
+    const segs = J.contourSegments(bump, n, n, 0.5);
+    const ends = new Map();
+    const key = (x, y) => `${x.toFixed(6)},${y.toFixed(6)}`;
+    for (const s of segs) for (const k of [key(s[0], s[1]), key(s[2], s[3])]) ends.set(k, (ends.get(k) || 0) + 1);
+    check('contour is closed', segs.length > 4 && Array.from(ends.values()).every((c) => c === 2), `${segs.length} segments`);
+    const radius = segs.map((s) => Math.hypot(s[0] - 4, s[1] - 4));
+    check('contour radius', radius.every((r) => Math.abs(r - Math.sqrt(4 * Math.log(2))) < 0.25));
+
+    // ---- geometry
+    const cell = [9.5, 10.5, 11.5, 90, 104, 90];
+    const om = J.orthogonalization(cell);
+    const cb = J.toCartesian(om, [0, 0, 1]);
+    check('orthogonalization keeps c', close(Math.hypot(...cb), 11.5));
+    check('plane spacing along b', close(J.planeSpacing(cell, 1), 10.5));
+    check('plane spacing along c', close(J.planeSpacing(cell, 2), 11.5 * Math.sin(104 * Math.PI / 180)));
+    check('element lookup', J.element('MO').symbol === 'Mo' && J.element('Xx') === null);
+
+    // ---- a real run (optional)
+    const url = new URLSearchParams(location.search).get('steps');
+    if (url) {
+      const source = J.sourceFromUrl(url);
+      const manifest = JSON.parse(await source.text('steps.json'));
+      check('manifest valid', J.validateManifest(manifest).length === 0, J.validateManifest(manifest).join(' '));
+      const method = J.detectMethod(manifest);
+      check('run method', method.key !== 'generic' && method.source === 'manifest', `${method.key} (${method.source})`);
+      const runTabs = J.groupSteps(method.key, manifest.steps);
+      const other = runTabs.find((x) => x.id === 'other');
+      check('every recorded step has a tab', !other, other ? other.steps.map((s) => s.name).join(' ') : '');
+      lines.push('     tabs: ' + runTabs.map((x) => `${x.label} (${x.steps.length})`).join(', '));
+      let maps = 0;
+      for (const s of manifest.steps) {
+        if (!s.map) continue;
+        const map = J.parseCcp4(await J.gunzip(await source.bytes(s.map)));
+        maps += 1;
+        const sizeOk = map.size.join() === s.grid.join();
+        const cellOk = map.cell.every((v, i) => close(v, manifest.cell[i], 1e-5));
+        const rangeOk = close(map.min, s.minimum, 1e-4) && close(map.max, s.maximum, 1e-4);
+        check(`map ${s.map}`, sizeOk && cellOk && rangeOk,
+          `grid ${map.size.join('x')}, min ${map.min.toPrecision(6)} / ${s.minimum}, max ${map.max.toPrecision(6)} / ${s.maximum}, rms ${map.rms.toPrecision(4)} / ${s.rms}`);
+      }
+      check('maps read', maps === manifest.steps.filter((s) => s.map).length, String(maps));
+      // a strong peak of the Patterson-style E-map lies on a high map value
+      const e = manifest.steps.find((s) => /^emap_/.test(s.name) && s.peaks && s.peaks.length);
+      if (e) {
+        const map = J.parseCcp4(await J.gunzip(await source.bytes(e.map)));
+        const p = e.peaks[0];
+        const v = J.mapSample(map, p.u, p.v, p.w);
+        check('strongest E-map peak sits on the map maximum', v > 0.9 * map.max, `${v.toPrecision(5)} vs max ${map.max.toPrecision(5)}`);
+      }
+    }
+  } catch (error) {
+    failures += 1;
+    lines.push(`FAIL exception: ${error && error.stack ? error.stack : error}`);
+  }
+  lines.push(failures === 0 ? 'ALL OK' : `${failures} FAILED`);
+  document.getElementById('results').textContent = lines.join('\n');
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+snum {
+  hkl {
+    hkl_stat_file = 'C:\\Users\\LocalAdmin\\Documents\\PhD\\Crystallographic_Things\\Structure_solution\\JardIN\\test_P1expanded.hkl'
+  }
+  solution {
+    program = ShelXS ShelXS-1997 ShelXS-1986 XS XT *ShelXT 'olex2.solve' XM \
+              ShelXD ShelXD-1997 SIR2002 SIR2004 SIR2008 SIR2011 SIR2014 \
+              SIR2019 Superflip Unknown ShelXS-2013 ShelXS86 ShelXD-2013
+    method = 'Dual Space' 'Charge Flipping' 'Direct Methods' \
+             'Patterson Method' 'Structure Expansion' '*Intrinsic Phasing' \
+             Unknown
+    current_atomic_volume = '21.4'
+  }
+  refinement {
+    max_cycles = '0'
+  }
+  history {
+    current_node = 'e38ae1d581788208f2c88d23ed81d724'
+  }
+}

@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JardIN viewer smoke test</title>
+<link rel="stylesheet" href="../style.css">
+<script>
+  // collect every error before the app scripts run
+  window.smokeErrors = [];
+  window.addEventListener('error', (e) => window.smokeErrors.push(String(e.message || e)));
+  window.addEventListener('unhandledrejection', (e) => window.smokeErrors.push(String(e.reason && e.reason.stack || e.reason)));
+</script>
+<script src="../jardin-data.js"></script>
+<script src="../jardin-views.js"></script>
+<script src="../app.js"></script>
+</head>
+<!--
+  Drives the real viewer page through a run:
+    smoke.html?run=<url of a steps folder>[&end=<step number to leave open>]
+  Visits every tab and step (also in the space-group frame and with symmetry
+  copies) and reports errors in <pre id="results">.  Run headless as for
+  test.html; with --screenshot the page is left on step `end`.
+-->
+<body>
+  <pre id="results" style="margin:0;padding:4px 20px;font-size:12px">running</pre>
+  <header class="topbar">
+    <div class="brand"><span class="brand-name">JardIN</span><span class="brand-sub">smoke test</span></div>
+    <div id="method" class="method" hidden></div>
+    <div class="actions">
+      <input id="folder-input" type="file" hidden><input id="files-input" type="file" hidden>
+      <button id="theme" class="button" type="button">Theme</button>
+    </div>
+  </header>
+  <nav id="tabs" class="tabs" role="tablist"></nav>
+  <p id="status" class="status" hidden></p>
+  <main>
+    <section id="welcome" class="welcome"></section>
+    <section id="workspace" class="workspace" hidden>
+      <aside id="steplist" class="steplist" hidden></aside>
+      <div id="content" class="content"></div>
+    </section>
+  </main>
+  <footer id="timeline" class="timeline" hidden>
+    <button id="prev" class="button" type="button">Previous</button>
+    <span id="position" class="position"></span>
+    <div id="chips" class="chips"></div>
+    <button id="next" class="button" type="button">Next</button>
+  </footer>
+  <div id="tooltip" class="tooltip" hidden></div>
+<script>
+window.addEventListener('load', async () => {
+  const J = window.JardIN;
+  const lines = [];
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const params = new URLSearchParams(location.search);
+  async function settle(index) {
+    // wait for the step's map (if any) to be on screen
+    for (let k = 0; k < 100; ++k) {
+      const c = J.app.current();
+      const status = document.getElementById('map-status');
+      if (!c || !c.background || c.map || (status && status.classList.contains('error'))) break;
+      await sleep(20);
+    }
+    await sleep(30);
+  }
+  try {
+    await J.app.load(J.sourceFromUrl(params.get('run')));
+    const state = J.app.state();
+    lines.push(`method ${state.method.key} (${state.method.source}); tabs ${state.tabs.map((t) => t.id).join(' ')}`);
+    for (const tab of state.tabs) {
+      J.app.selectTab(tab.id);
+      await settle();
+      const active = document.querySelector('.tab.active');
+      if (!active || !active.textContent.startsWith(tab.label)) lines.push(`FAIL tab ${tab.id} not active`);
+    }
+    let maps = 0, moved = 0, copies = 0;
+    for (let i = 0; i < state.steps.length; ++i) {
+      J.app.view.spaceGroupFrame = false;
+      J.app.view.copies = false;
+      J.app.selectStep(i);
+      await settle();
+      const c = J.app.current();
+      // page text apart from the step descriptions written by the program
+      const copy = document.getElementById('content').cloneNode(true);
+      copy.querySelectorAll('.lede, details.raw').forEach((e) => e.remove());
+      const text = copy.textContent;
+      if (/\bnull\b|undefined|NaN/.test(text)) lines.push(`FAIL step ${state.steps[i].step}: page shows null/undefined/NaN`);
+      if (c && c.background && !c.map) lines.push(`FAIL step ${state.steps[i].step}: map not loaded`);
+      if (c && c.map) maps += 1;
+      if (c && c.canMove) {
+        J.app.view.spaceGroupFrame = true;
+        J.app.selectStep(i);
+        await settle();
+        if (J.app.current().map) moved += 1;
+      }
+      if (J.isSpaceGroupFrame(state.steps[i].frame) && state.steps[i].peaks) {
+        J.app.view.copies = true;
+        J.app.selectStep(i);
+        await settle();
+        copies += 1;
+      }
+    }
+    lines.push(`visited ${state.steps.length} steps: ${maps} with a map, ${moved} moved to the space-group frame, ${copies} with symmetry copies`);
+    // keyboard navigation
+    J.app.view.spaceGroupFrame = false;
+    J.app.selectStep(0);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    if (J.app.state().index !== 1) lines.push('FAIL right arrow did not go to the next step');
+    const end = Number(params.get('end') || 0);
+    const target = state.steps.findIndex((s) => s.step === end);
+    if (target >= 0) {
+      J.app.view.copies = params.get('copies') === '1';
+      J.app.view.labels3d = true;
+      J.app.selectStep(target);
+      await settle();
+    }
+  } catch (error) {
+    window.smokeErrors.push(String(error && error.stack || error));
+  }
+  for (const e of window.smokeErrors) lines.push(`FAIL error: ${e}`);
+  const failed = lines.filter((l) => l.startsWith('FAIL')).length;
+  lines.push(failed === 0 ? 'ALL OK' : `${failed} FAILED`);
+  document.getElementById('results').textContent = lines.join('\n');
+});
+</script>
+</body>
+</html>
